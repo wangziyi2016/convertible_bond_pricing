@@ -46,7 +46,8 @@ def load_bond_data(bond_name, date, all_info):
         
     Returns:
     --------
-    tuple : (real_price, yield_curve_row, stock_price_df, conversion_price_df)
+    tuple : (bond_info, real_price, yield_curve_row, stock_price_df, conversion_price_df)
+        - bond_info: DataFrame, filtered bond information for the given bond_name
         - real_price: float, the real price of the bond on the date
         - yield_curve_row: Series, yield curve data for the date
         - stock_price_df: DataFrame, filtered stock price history
@@ -81,10 +82,69 @@ def load_bond_data(bond_name, date, all_info):
     conversion_price_df = conversion_price_df.reset_index()
     conversion_price_df = conversion_price_df[conversion_price_df.order_book_id == order_book_id]
     
-    return real_price, yield_curve_row, stock_price_df, conversion_price_df
+    return info, real_price, yield_curve_row, stock_price_df, conversion_price_df
 
 
-def get_monte_carlo_price(all_info, bond_name, date, simulations, 
+def calculate_payoff(simulations, n, stockvalue, strike_price, conversion_start, 
+                     put_start, r):
+    '''
+    Calculate payoff matrix for Monte Carlo simulation of convertible bonds.
+    
+    Parameters:
+    -----------
+    simulations : int
+        Number of simulation paths
+    n : int
+        Number of time steps
+    stockvalue : ndarray
+        Simulated stock values, shape (simulations, n)
+    strike_price : float
+        Initial conversion strike price
+    conversion_start : int
+        Time step when conversion can start
+    put_start : int
+        Time step when put option can start
+    r : float
+        Risk-free rate
+        
+    Returns:
+    --------
+    ndarray
+        Payoff matrix, shape (simulations, n)
+    '''
+    payoff = np.zeros((simulations, n))
+    for i in range(simulations):
+        strike = strike_price
+        convertion_ratio = 100 / strike
+        for j in range(conversion_start, n):
+            select = stockvalue[i, j - REDEMPTION_TIME_PERIOD:j]
+            redemption_threshold = strike * REDEMPTION_PERCENT
+            redemption_mask = select > redemption_threshold
+            redemption_count = np.count_nonzero(redemption_mask)
+
+            if redemption_count >= REDEMPTION_COUNT_PERIOD:
+                redemption_values = select[redemption_mask]
+                payoff[i, j] = np.mean(redemption_values) * convertion_ratio
+                payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
+                break
+
+            elif j > put_start:
+                put_threshold = strike * PUT_PERCENT
+                put_count = np.count_nonzero(select < put_threshold)
+                if put_count == PUT_CHECK_PERIOD:
+                    prob = np.random.uniform(0, 1)
+                    if prob >= RESET_PROVISION_PROBABILITY_THRESHOLD:
+                        payoff[i, j] = PUT_PRICE
+                        payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
+                        break
+                    else:
+                        strike = min(strike, np.mean(stockvalue[i, j - RESET_PROVISION_WINDOW: j]) * RESET_PROVISION_MULTIPLIER)
+                        convertion_ratio = 100 / strike
+    
+    return payoff
+
+
+def get_monte_carlo_price(bond_info, bond_name, date, simulations, 
                           real_price, yield_curve_row, 
                           stock_price_df, conversion_price_df):
     '''
@@ -93,8 +153,8 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
 
     Parameters:
     -----------
-    all_info : DataFrame
-        DataFrame containing convertible bond information
+    bond_info : DataFrame
+        DataFrame containing filtered convertible bond information for the given bond_name
     bond_name : str
         The name of the convertible bonds
     date : str
@@ -118,7 +178,7 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
     np.random.seed(RANDOM_SEED)
     random.seed(RANDOM_SEED)
     
-    info = all_info[all_info['symbol'] == bond_name]
+    info = bond_info
     order_book_id = info['order_book_id'].iloc[0]
     stock_code = info['stock_code'].iloc[0]
     maturity_date = info['maturity_date'].iloc[0]
@@ -179,7 +239,7 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
         print(bond_name + ': Calculation time is before the first conversion price release date')
         sys.exit(0)
 
-    redemption_price = all_info[all_info['symbol'] == bond_name]['redemption_price'].iloc[0]
+    redemption_price = bond_info['redemption_price'].iloc[0]
 
     natrual_days = conversion_end_date - date_pd
     natrual_days = natrual_days.days
@@ -204,36 +264,11 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
 
     conversion_start = conversion_start + CONVERSION_START_OFFSET_DAYS if conversion_start > 0 else CONVERSION_START_OFFSET_DAYS
 
-    payoff = np.zeros((simulations, n))
-    for i in range(simulations):
-        strike = strike_price
-        convertion_ratio = 100 / strike
-        for j in range(conversion_start, n):
-            select = stockvalue[i, j - REDEMPTION_TIME_PERIOD:j]
-            redemption_threshold = strike * REDEMPTION_PERCENT
-            redemption_mask = select > redemption_threshold
-            redemption_count = np.count_nonzero(redemption_mask)
-
-            if redemption_count >= REDEMPTION_COUNT_PERIOD:
-                redemption_values = select[redemption_mask]
-                payoff[i, j] = np.mean(redemption_values) * convertion_ratio
-                payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
-                break
-
-            elif j > put_start:
-                put_threshold = strike * PUT_PERCENT
-                put_count = np.count_nonzero(select < put_threshold)
-                if put_count == PUT_CHECK_PERIOD:
-                    prob = random.uniform(0, 1)
-                    if prob >= RESET_PROVISION_PROBABILITY_THRESHOLD:
-                        payoff[i, j] = PUT_PRICE
-                        payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
-                        break
-                    else:
-                        strike = min(strike, np.mean(stockvalue[i, j - RESET_PROVISION_WINDOW: j]) * RESET_PROVISION_MULTIPLIER)
-                        convertion_ratio = 100 / strike
+    payoff = calculate_payoff(simulations, n, stockvalue, strike_price, 
+                               conversion_start, put_start, r)
 
     payoff = payoff.T
+    convertion_ratio = 100 / strike_price  # Use initial conversion ratio for final payoff
     payoff[-1, payoff[-1, :] == 0] = np.clip(stockvalue.T[-1, payoff[-1, :] == 0] * convertion_ratio + max(time_remain_year, 1) * coupon, a_min = redemption_price, a_max = np.inf)
 
     pv = np.mean(payoff.T[:, n - 1]) * np.exp(r * -n / TRADING_DAYS_PER_YEAR)
@@ -313,9 +348,9 @@ if __name__ == '__main__':
     mc_times = 1000
     bond_name = '联诚转债'
     
-    real_price, yield_curve_row, stock_price_df, conversion_price_df = load_bond_data(bond_name, date, all)
-    result1, result2 = get_monte_carlo_price(all, bond_name, date, mc_times, real_price, yield_curve_row, stock_price_df, conversion_price_df)
-    print(f"Monte Carlo Results: Model Price = {result1:.4f}, Real Price = {result2:.4f}")
+    bond_info, real_price, yield_curve_row, stock_price_df, conversion_price_df = load_bond_data(bond_name, date, all)
+    result1, result2 = get_monte_carlo_price(bond_info, bond_name, date, mc_times, real_price, yield_curve_row, stock_price_df, conversion_price_df)
+    print(f"Monte Carlo Results: Model Price = {result1:}, Real Price = {result2:}")
     # import pdb;pdb.set_trace()
     # result = get_table('联诚转债')
     # print(result)

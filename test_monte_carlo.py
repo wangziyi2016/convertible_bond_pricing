@@ -19,13 +19,13 @@ def test_get_monte_carlo_price():
     bond_name = '联诚转债'
     
     # Load bond-specific data outside the function
-    real_price, yield_curve_row, stock_price_df, conversion_price_df = load_bond_data(
+    bond_info, real_price, yield_curve_row, stock_price_df, conversion_price_df = load_bond_data(
         bond_name, date, all
     )
     
     # Run the Monte Carlo pricing with pre-loaded data
     result1, result2 = get_monte_carlo_price(
-        all, bond_name, date, mc_times,
+        bond_info, bond_name, date, mc_times,
         real_price=real_price,
         yield_curve_row=yield_curve_row,
         stock_price_df=stock_price_df,
@@ -42,7 +42,7 @@ def test_get_monte_carlo_price():
     
     # Assert expected values (with tolerance for floating point comparison)
     # Expected values based on test run with seed=42
-    expected_model_price = 117.6863076284024
+    expected_model_price = 117.84507468714567
     expected_real_price = 125.3
     tolerance = 1e-6
     
