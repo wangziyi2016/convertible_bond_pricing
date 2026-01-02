@@ -8,15 +8,95 @@ import random
 # import warnings
 # warnings.filterwarnings("ignore")
 
-def get_monte_carlo_price(all_info, bond_name, date, simulations):
+
+def load_bond_data(bond_name, date, all_info):
+    """
+    Load and filter all parquet data needed for bond pricing.
+    
+    Parameters:
+    -----------
+    bond_name : str
+        The name of the convertible bond
+    date : str
+        The pricing date
+    all_info : DataFrame
+        DataFrame containing convertible bond information
+        
+    Returns:
+    --------
+    tuple : (real_price, yield_curve_row, stock_price_df, conversion_price_df)
+        - real_price: float, the real price of the bond on the date
+        - yield_curve_row: Series, yield curve data for the date
+        - stock_price_df: DataFrame, filtered stock price history
+        - conversion_price_df: DataFrame, filtered conversion price data
+    """
+    # Get bond info
+    info = all_info[all_info['symbol'] == bond_name]
+    order_book_id = info['order_book_id'].iloc[0]
+    stock_code = info['stock_code'].iloc[0]
+    
+    # Load real price
+    real_price_df = pd.read_parquet('conversible_bond_price.parquet')
+    real_price_df = real_price_df.reset_index()
+    real_price_df = real_price_df[real_price_df['order_book_id'] == order_book_id]
+    real_price_df = real_price_df[real_price_df.date == date]
+    real_price = float(real_price_df.close.iloc[0])
+    
+    # Load yield curve
+    yc_df = pd.read_parquet('yield_curve.parquet')
+    yield_curve_row = yc_df[yc_df.index == date].iloc[-1]
+    
+    # Load stock price history
+    start = str(int(date.split('-')[0]) - 1) + '-' + date.split('-')[1] + '-' + date.split('-')[2]
+    stock_price_df = pd.read_parquet('stock_price.parquet')
+    stock_price_df = stock_price_df.reset_index()
+    stock_price_df = stock_price_df[stock_price_df.order_book_id == stock_code]
+    stock_price_df = stock_price_df[stock_price_df.date <= date]
+    stock_price_df = stock_price_df[stock_price_df.date >= start]
+    
+    # Load conversion price
+    conversion_price_df = pd.read_parquet('conversion_price.parquet')
+    conversion_price_df = conversion_price_df.reset_index()
+    conversion_price_df = conversion_price_df[conversion_price_df.order_book_id == order_book_id]
+    
+    return real_price, yield_curve_row, stock_price_df, conversion_price_df
+
+
+def get_monte_carlo_price(all_info, bond_name, date, simulations, 
+                          real_price, yield_curve_row, 
+                          stock_price_df, conversion_price_df):
     '''
     pricing the convertible bonds based on monte carlo simulation
     return model price and real price on that date
 
-    bond_name - the name of the convertible bonds
-    date - the pricing date
-    simulations - the number of paths in each simulation
+    Parameters:
+    -----------
+    all_info : DataFrame
+        DataFrame containing convertible bond information
+    bond_name : str
+        The name of the convertible bonds
+    date : str
+        The pricing date
+    simulations : int
+        The number of paths in each simulation
+    real_price : float
+        Pre-loaded real price
+    yield_curve_row : Series
+        Pre-loaded yield curve row for the date
+    stock_price_df : DataFrame
+        Pre-loaded stock price history
+    conversion_price_df : DataFrame
+        Pre-loaded conversion price data
+        
+    Returns:
+    --------
+    tuple : (model_price, real_price)
+        Model price and real price on that date
     '''
+    # Set random seed for reproducibility
+    np.random.seed(42)
+    random.seed(42)
+    
     # assume that the dividend rate of stocks is 0
     dividend_rate = 0  # Default stock dividend rate is 0
     # get convertible bond info
@@ -33,23 +113,15 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     # print(order_book_id)
 
     # get the close price of underlying stock on pricing date, get historical data of current convertible bond contract
-    # real_price = \
-    #     rq.get_price(order_book_id, start_date=date, end_date=date, frequency='1d', fields=None, adjust_type='pre',
-    #                  skip_suspended=False)['close'].iloc[0]
-    real_price = pd.read_parquet('conversible_bond_price.parquet')
-    real_price = real_price.reset_index()
-    real_price = real_price[real_price['order_book_id'] == order_book_id]
-    real_price = real_price[real_price.date == date]
-    real_price = float(real_price.close)
+    # real_price is passed as parameter (pre-loaded)
 
     # get the credit rating of the bond
     # credit = credit_rating[credit_rating['symbol'] == bond_name]['credit_rating'].iloc[0]
 
     # get the current yield curve
     # Get yield curve, China government bond yield curve from 2002 to date
-    # yc = rq.get_yield_curve(start_date=date, end_date=date).iloc[-1]
-    yc = pd.read_parquet('yield_curve.parquet')
-    yc = yc[yc.index == date].iloc[-1]
+    # yield_curve_row is passed as parameter (pre-loaded)
+    yc = yield_curve_row
 
     # get the treasury yield according to the remaining duration of the bond
     date_pd = pd.Timestamp(date)
@@ -92,14 +164,9 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     # get the underlying stock prices
     # start = date[:2] + str(int(date[2:4]) - 3) + date[4:]  
     # Get historical data of underlying stock corresponding to current convertible bond contract
-    start = str(int(date.split('-')[0]) - 1) + '-' + date.split('-')[1] + '-' + date.split('-')[2]
-    # stock_price = rq.get_price([stock_code], start, date, adjust_type='post').dropna(subset=['close'])
-    # stock_price_noadj = rq.get_price([stock_code], start, date, adjust_type='none').dropna(subset=['close'])
-    stock_price = pd.read_parquet('stock_price.parquet')
-    stock_price = stock_price.reset_index()
-    stock_price = stock_price[stock_price.order_book_id == stock_code]
-    stock_price = stock_price[stock_price.date <= date]
-    stock_price = stock_price[stock_price.date >= start]
+    #extract the past one year data as historical data
+    # stock_price_df is passed as parameter (pre-loaded)
+    stock_price = stock_price_df.copy()
     spot_price = stock_price['close'].iloc[-1]
 
     # calculate volatility of return(EMA65)
@@ -107,22 +174,22 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     stock_price['vol'] = pd.Series(dtype='float64')
     # for i in range(120, len(stock_price)):
     #     stock_price['vol'].iloc[i] = np.std(stock_price['ret'].iloc[i - 120:i])
-    stock_price['vol'] = np.sqrt(252) * stock_price['ret'].rolling(window=120).std()
+    stock_price['vol'] = np.sqrt(252) * stock_price['ret'].rolling(window=120).std()# maybe it shoud be the real length of the stock price
     stock_price['vol_ema'] = ta.EMA(stock_price['vol'], 65)
     spot_vol = stock_price['vol_ema'].iloc[-1]
 
     # get the conversion price
-    # conversion_price = rq.convertible.get_conversion_price(order_book_id)
-    conversion_price = pd.read_parquet('conversion_price.parquet')
-    conversion_price = conversion_price.reset_index()
-    conversion_price = conversion_price[conversion_price.order_book_id == order_book_id]
+    # conversion_price_df is passed as parameter (pre-loaded)
+    conversion_price = conversion_price_df.copy()
     date_pd = pd.Timestamp(date)
     strike_price = -1
-
+    #get the latest conversion price or the 
     if date_pd >= conversion_price['effective_date'].iloc[-1]:
         strike_price = conversion_price['conversion_price'].iloc[-1]
     else:
         for i in range(len(conversion_price) - 1):
+            # Check if the current date is between the current and the next conversion price effective dates.
+            # If so, use the conversion price effective at this period.
             if date_pd >= conversion_price['effective_date'].iloc[i] and date_pd < \
                     conversion_price['effective_date'].iloc[i + 1]:
                 strike_price = conversion_price['conversion_price'].iloc[i]
@@ -232,51 +299,51 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     return pv, real_price
 
 
-def get_table(bond_name):
-    """
-    function to calculate time series of model price by bond name
-    """
-    all_info = pd.read_parquet('all_convertible_bond.parquet')
-    table = []
-    # get bond info
-    info = all_info[all_info['symbol'] == bond_name]
-    order_book_id = info['order_book_id'].iloc[0]
-    conversion_end_date = info['conversion_end_date'].iloc[0]
-    conversion_start_date = info['conversion_start_date'].iloc[0]
-    value_date = info['value_date'].iloc[0]
-    today = pd.Timestamp('2023-06-12') #datetime.date.today()
-    if (conversion_end_date - today).days > 30:
-        end_date = today
-    else:
-        end_date = conversion_end_date + pd.Timedelta(days=-30)
+# def get_table(bond_name):
+#     """
+#     function to calculate time series of model price by bond name
+#     """
+#     all_info = pd.read_parquet('all_convertible_bond.parquet')
+#     table = []
+#     # get bond info
+#     info = all_info[all_info['symbol'] == bond_name]
+#     order_book_id = info['order_book_id'].iloc[0]
+#     conversion_end_date = info['conversion_end_date'].iloc[0]
+#     conversion_start_date = info['conversion_start_date'].iloc[0]
+#     value_date = info['value_date'].iloc[0]
+#     today = pd.Timestamp('2023-06-12') #datetime.date.today()
+#     if (conversion_end_date - today).days > 30:
+#         end_date = today
+#     else:
+#         end_date = conversion_end_date + pd.Timedelta(days=-30)
 
-    # get the close price of underlying stocks
-    # real_price = rq.get_price(order_book_id, start_date=value_date, end_date=end_date, frequency='1d',
-    #                           fields=None,
-    #                           adjust_type='pre', skip_suspended=False, market='cn')
-    real_price = pd.read_parquet('conversible_bond_price.parquet')
-    real_price = real_price.reset_index()
-    real_price = real_price[real_price['order_book_id'] == order_book_id]
-    real_price = real_price[real_price.date >= value_date]
-    date_str = real_price.date
-    total_length = len(date_str)
-    count = 0
+#     # get the close price of underlying stocks
+#     # real_price = rq.get_price(order_book_id, start_date=value_date, end_date=end_date, frequency='1d',
+#     #                           fields=None,
+#     #                           adjust_type='pre', skip_suspended=False, market='cn')
+#     real_price = pd.read_parquet('conversible_bond_price.parquet')
+#     real_price = real_price.reset_index()
+#     real_price = real_price[real_price['order_book_id'] == order_book_id]
+#     real_price = real_price[real_price.date >= value_date]
+#     date_str = real_price.date
+#     total_length = len(date_str)
+#     count = 0
 
-    for date in date_str:
-        try:
-            date = str(date)[:10]
-            mc_times = 500
-            result = get_monte_carlo_price(all_info, bond_name, date, mc_times)
-            table.append([date, bond_name, result[0], result[1]])
-            count += 1
-            print('Bond: ' + bond_name + ', ' + 'Validation: ' + str(count) + '/' + str(total_length))
-        except:
-            count += 1
-            print('With Error Bond: ' + bond_name + ', ' + 'Validation: ' + str(count) + '/' + str(total_length))
-            continue
-    print(bond_name + ' is finished')
+#     for date in date_str:
+#         try:
+#             date = str(date)[:10]
+#             mc_times = 500
+#             result = get_monte_carlo_price(all_info, bond_name, date, mc_times)
+#             table.append([date, bond_name, result[0], result[1]])
+#             count += 1
+#             print('Bond: ' + bond_name + ', ' + 'Validation: ' + str(count) + '/' + str(total_length))
+#         except:
+#             count += 1
+#             print('With Error Bond: ' + bond_name + ', ' + 'Validation: ' + str(count) + '/' + str(total_length))
+#             continue
+#     print(bond_name + ' is finished')
 
-    return table
+#     return table
 
 
 if __name__ == '__main__':
@@ -299,24 +366,26 @@ if __name__ == '__main__':
     all = all[pd.isnull(all['stop_trading_date'])]
     all = all[all['value_date'] > pd.Timestamp('2019-01-01')]
     bond_list = all['symbol']
+    # import pdb;pdb.set_trace()
+    date = '2023-03-02'
+    mc_times = 1000
+    bond_name = '联诚转债'
     
-    # date = '2023-03-02'
-    # mc_times = 5
-    # bond_name = '联诚转债'
-    # result1, result2 = get_monte_carlo_price(all, bond_name, date, mc_times)
+    result1, result2 = get_monte_carlo_price(all, bond_name, date, mc_times)
+    # import pdb;pdb.set_trace()
     # result = get_table('联诚转债')
     # print(result)
     # bond_list = ['宏川转债', '联诚转债']
     
-    res_list = []
-    number_processes = mp.cpu_count()
-    pool = mp.Pool(number_processes)
-    pool_outputs = pool.map(get_table, bond_list[-10:])
-    pool.close()
-    pool.join()
-    df = pd.DataFrame()
-    for res in pool_outputs:
-        tmp = pd.DataFrame(res)
-        # df = df.append(tmp)
-        df = pd.concat([df, tmp], ignore_index=True)
-    df.to_excel('MC_result_Pool2.xlsx')
+    # res_list = []
+    # number_processes = mp.cpu_count()
+    # pool = mp.Pool(number_processes)
+    # pool_outputs = pool.map(get_table, bond_list[-10:])
+    # pool.close()
+    # pool.join()
+    # df = pd.DataFrame()
+    # for res in pool_outputs:
+    #     tmp = pd.DataFrame(res)
+    #     # df = df.append(tmp)
+    #     df = pd.concat([df, tmp], ignore_index=True)
+    # df.to_excel('MC_result_Pool2.xlsx')
