@@ -18,21 +18,21 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     simulations - the number of paths in each simulation
     '''
     # assume that the dividend rate of stocks is 0
-    dividend_rate = 0  # 默认股票分红率为0
+    dividend_rate = 0  # Default stock dividend rate is 0
     # get convertible bond info
-    # all_info = rq.convertible.all_instruments()  # 取得所有可转债基础信息
-    info = all_info[all_info['symbol'] == bond_name]  # 取出当前模拟的可转债信息
-    order_book_id = info['order_book_id'].iloc[0]  # 取得可转债合约代码
-    stock_code = info['stock_code'].iloc[0]  # 取得可转债合约对应股票代码
-    maturity_date = info['maturity_date'].iloc[0]  # 可转债到期日
-    conversion_start_date = info['conversion_start_date'].iloc[0]  # 转换期起始日
-    conversion_end_date = info['conversion_end_date'].iloc[0]  # 转换期到期日
+    # all_info = rq.convertible.all_instruments()  # Get all convertible bond basic information
+    info = all_info[all_info['symbol'] == bond_name]  # Extract current simulated convertible bond information
+    order_book_id = info['order_book_id'].iloc[0]  # Get convertible bond contract code
+    stock_code = info['stock_code'].iloc[0]  # Get stock code corresponding to convertible bond contract
+    maturity_date = info['maturity_date'].iloc[0]  # Convertible bond maturity date
+    conversion_start_date = info['conversion_start_date'].iloc[0]  # Conversion period start date
+    conversion_end_date = info['conversion_end_date'].iloc[0]  # Conversion period end date
     coupon = info['coupon_rate'].iloc[0] * 100 # coupon
-    value_date = info['value_date'].iloc[0]  # 起息日
-    de_listed_date = info['de_listed_date'].iloc[0]  # 债券摘牌日
+    value_date = info['value_date'].iloc[0]  # Value date
+    de_listed_date = info['de_listed_date'].iloc[0]  # Bond delisting date
     # print(order_book_id)
 
-    # get the close price of underlying stock on pricing date，获取当前可转债合约的历史数据
+    # get the close price of underlying stock on pricing date, get historical data of current convertible bond contract
     # real_price = \
     #     rq.get_price(order_book_id, start_date=date, end_date=date, frequency='1d', fields=None, adjust_type='pre',
     #                  skip_suspended=False)['close'].iloc[0]
@@ -46,7 +46,7 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     # credit = credit_rating[credit_rating['symbol'] == bond_name]['credit_rating'].iloc[0]
 
     # get the current yield curve
-    # 获取收益率曲线，2002至date的中债国债收益率曲线
+    # Get yield curve, China government bond yield curve from 2002 to date
     # yc = rq.get_yield_curve(start_date=date, end_date=date).iloc[-1]
     yc = pd.read_parquet('yield_curve.parquet')
     yc = yc[yc.index == date].iloc[-1]
@@ -91,7 +91,7 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
 
     # get the underlying stock prices
     # start = date[:2] + str(int(date[2:4]) - 3) + date[4:]  
-    # 获取当前可转债合约对应的正股的历史数据
+    # Get historical data of underlying stock corresponding to current convertible bond contract
     start = str(int(date.split('-')[0]) - 1) + '-' + date.split('-')[1] + '-' + date.split('-')[2]
     # stock_price = rq.get_price([stock_code], start, date, adjust_type='post').dropna(subset=['close'])
     # stock_price_noadj = rq.get_price([stock_code], start, date, adjust_type='none').dropna(subset=['close'])
@@ -129,13 +129,13 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
                 break
 
     if strike_price == -1:
-        print(bond_name + ':计算时间在初次转股价格发布日之前')
+        print(bond_name + ': Calculation time is before the first conversion price release date')
         sys.exit(0)
 
     # get the conditions of redemption, or we said call provision
-    # redemption = pd.read_excel('赎回条款.xlsx')
-    # redemption = redemption.dropna(subset = ['证券代码'])
-    # redemption_con = redemption[redemption['证券简称'].str.contains(bond_name)]
+    # redemption = pd.read_excel('redemption_terms.xlsx')
+    # redemption = redemption.dropna(subset = ['security_code'])
+    # redemption_con = redemption[redemption['security_short_name'].str.contains(bond_name)]
     # redemption_time_period = int(redemption_con.iloc[0,6])
     # redemption_count_period = int(redemption_con.iloc[0,7])
     # redemption_percent = redemption_con.iloc[0,8]/100
@@ -146,8 +146,8 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
 
     # get the conditions of put provision
     # put = pd.read_excel('put.xlsx')
-    # put = put.dropna(subset=['证券代码'])
-    # put_con = put[put['证券简称'].str.contains(bond_name)]
+    # put = put.dropna(subset=['security_code'])
+    # put_con = put[put['security_short_name'].str.contains(bond_name)]
     # put_start_date = put_con.iloc[0, 3]
     # put_time_period = int(put_con.iloc[0, 5])
     # put_count_period = int(put_con.iloc[0, 6])
@@ -180,7 +180,7 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations):
     pv = 0
     # print(conversion_start)
 
-    # 生成股票路径
+    # Generate stock paths
     # stockvalue = np.zeros((simulations, n))
     # stockvalue[:, 0] = S
     # for i in range(simulations):
