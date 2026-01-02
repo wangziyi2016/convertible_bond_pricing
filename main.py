@@ -8,6 +8,28 @@ import random
 # import warnings
 # warnings.filterwarnings("ignore")
 
+# Constants for Monte Carlo simulation
+RANDOM_SEED = 42
+COUPON_RATE_MULTIPLIER = 100
+VOLATILITY_ROLLING_WINDOW = 120
+VOLATILITY_EMA_WINDOW = 65
+TRADING_DAYS_PER_YEAR = 252
+ANNUALIZATION_FACTOR = 252
+DAYS_PER_MONTH = 30
+DAYS_PER_YEAR = 365
+REDEMPTION_TIME_PERIOD = 30
+REDEMPTION_COUNT_PERIOD = 15
+REDEMPTION_PERCENT = 1.3
+PUT_PERCENT = 0.7
+PUT_PRICE = 100
+PUT_START_OFFSET_DAYS = 30
+CONVERSION_START_OFFSET_DAYS = 30
+TIME_STEP_DENOMINATOR = 252
+PUT_CHECK_PERIOD = 30
+RESET_PROVISION_PROBABILITY_THRESHOLD = 0.6
+RESET_PROVISION_WINDOW = 20
+RESET_PROVISION_MULTIPLIER = 1.1
+
 
 def load_bond_data(bond_name, date, all_info):
     """
@@ -93,40 +115,24 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
     tuple : (model_price, real_price)
         Model price and real price on that date
     '''
-    # Set random seed for reproducibility
-    np.random.seed(42)
-    random.seed(42)
+    np.random.seed(RANDOM_SEED)
+    random.seed(RANDOM_SEED)
     
-    # assume that the dividend rate of stocks is 0
-    dividend_rate = 0  # Default stock dividend rate is 0
-    # get convertible bond info
-    # all_info = rq.convertible.all_instruments()  # Get all convertible bond basic information
-    info = all_info[all_info['symbol'] == bond_name]  # Extract current simulated convertible bond information
-    order_book_id = info['order_book_id'].iloc[0]  # Get convertible bond contract code
-    stock_code = info['stock_code'].iloc[0]  # Get stock code corresponding to convertible bond contract
-    maturity_date = info['maturity_date'].iloc[0]  # Convertible bond maturity date
-    conversion_start_date = info['conversion_start_date'].iloc[0]  # Conversion period start date
-    conversion_end_date = info['conversion_end_date'].iloc[0]  # Conversion period end date
-    coupon = info['coupon_rate'].iloc[0] * 100 # coupon
-    value_date = info['value_date'].iloc[0]  # Value date
-    de_listed_date = info['de_listed_date'].iloc[0]  # Bond delisting date
-    # print(order_book_id)
+    info = all_info[all_info['symbol'] == bond_name]
+    order_book_id = info['order_book_id'].iloc[0]
+    stock_code = info['stock_code'].iloc[0]
+    maturity_date = info['maturity_date'].iloc[0]
+    conversion_start_date = info['conversion_start_date'].iloc[0]
+    conversion_end_date = info['conversion_end_date'].iloc[0]
+    coupon = info['coupon_rate'].iloc[0] * COUPON_RATE_MULTIPLIER
+    value_date = info['value_date'].iloc[0]
+    de_listed_date = info['de_listed_date'].iloc[0]
 
-    # get the close price of underlying stock on pricing date, get historical data of current convertible bond contract
-    # real_price is passed as parameter (pre-loaded)
-
-    # get the credit rating of the bond
-    # credit = credit_rating[credit_rating['symbol'] == bond_name]['credit_rating'].iloc[0]
-
-    # get the current yield curve
-    # Get yield curve, China government bond yield curve from 2002 to date
-    # yield_curve_row is passed as parameter (pre-loaded)
     yc = yield_curve_row
 
-    # get the treasury yield according to the remaining duration of the bond
     date_pd = pd.Timestamp(date)
-    time_remain_month = ((maturity_date - date_pd).days) / 30
-    time_remain_year = ((maturity_date - date_pd).days) / 365
+    time_remain_month = ((maturity_date - date_pd).days) / DAYS_PER_MONTH
+    time_remain_year = ((maturity_date - date_pd).days) / DAYS_PER_YEAR
 
     if time_remain_year <= 1:
         if time_remain_month <= 1:
@@ -147,49 +153,23 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
         if str(risk_free) == 'nan':
             risk_free = (yc[str(year - 1) + 'Y'] + yc[str(year + 1) + 'Y']) / 2
 
-    # add risk premium based on credit rating
-    # if credit == 'A+':
-    #     rf = risk_free + 0.03
-    # if credit == 'AA-':
-    #     rf = risk_free + 0.027
-    # if credit == 'AA':
-    #     rf = risk_free + 0.025
-    # elif credit == 'AA+':
-    #     rf = risk_free + 0.02
-    # elif credit == 'AAA-':
-    #     rf = risk_free + 0.017
-    # elif credit == 'AAA':
-    #     rf = risk_free + 0.015
-
-    # get the underlying stock prices
-    # start = date[:2] + str(int(date[2:4]) - 3) + date[4:]  
-    # Get historical data of underlying stock corresponding to current convertible bond contract
-    #extract the past one year data as historical data
-    # stock_price_df is passed as parameter (pre-loaded)
     stock_price = stock_price_df.copy()
     spot_price = stock_price['close'].iloc[-1]
 
-    # calculate volatility of return(EMA65)
     stock_price['ret'] = stock_price['close'] / stock_price['close'].shift(1) - 1
     stock_price['vol'] = pd.Series(dtype='float64')
-    # for i in range(120, len(stock_price)):
-    #     stock_price['vol'].iloc[i] = np.std(stock_price['ret'].iloc[i - 120:i])
-    stock_price['vol'] = np.sqrt(252) * stock_price['ret'].rolling(window=120).std()# maybe it shoud be the real length of the stock price
-    stock_price['vol_ema'] = ta.EMA(stock_price['vol'], 65)
+    stock_price['vol'] = np.sqrt(ANNUALIZATION_FACTOR) * stock_price['ret'].rolling(window=VOLATILITY_ROLLING_WINDOW).std()
+    stock_price['vol_ema'] = ta.EMA(stock_price['vol'], VOLATILITY_EMA_WINDOW)
     spot_vol = stock_price['vol_ema'].iloc[-1]
 
-    # get the conversion price
-    # conversion_price_df is passed as parameter (pre-loaded)
     conversion_price = conversion_price_df.copy()
     date_pd = pd.Timestamp(date)
     strike_price = -1
-    #get the latest conversion price or the 
+    
     if date_pd >= conversion_price['effective_date'].iloc[-1]:
         strike_price = conversion_price['conversion_price'].iloc[-1]
     else:
         for i in range(len(conversion_price) - 1):
-            # Check if the current date is between the current and the next conversion price effective dates.
-            # If so, use the conversion price effective at this period.
             if date_pd >= conversion_price['effective_date'].iloc[i] and date_pd < \
                     conversion_price['effective_date'].iloc[i + 1]:
                 strike_price = conversion_price['conversion_price'].iloc[i]
@@ -199,102 +179,60 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
         print(bond_name + ': Calculation time is before the first conversion price release date')
         sys.exit(0)
 
-    # get the conditions of redemption, or we said call provision
-    # redemption = pd.read_excel('redemption_terms.xlsx')
-    # redemption = redemption.dropna(subset = ['security_code'])
-    # redemption_con = redemption[redemption['security_short_name'].str.contains(bond_name)]
-    # redemption_time_period = int(redemption_con.iloc[0,6])
-    # redemption_count_period = int(redemption_con.iloc[0,7])
-    # redemption_percent = redemption_con.iloc[0,8]/100
-    redemption_time_period = 30
-    redemption_count_period = 15
-    redemption_percent = 1.3
     redemption_price = all_info[all_info['symbol'] == bond_name]['redemption_price'].iloc[0]
 
-    # get the conditions of put provision
-    # put = pd.read_excel('put.xlsx')
-    # put = put.dropna(subset=['security_code'])
-    # put_con = put[put['security_short_name'].str.contains(bond_name)]
-    # put_start_date = put_con.iloc[0, 3]
-    # put_time_period = int(put_con.iloc[0, 5])
-    # put_count_period = int(put_con.iloc[0, 6])
-    # put_percent = put_con.iloc[0, 7]/100
-    put_percent = 0.7
-    put_price = 100  # no remaining interest
-
-    # get the number of trading days till maturity(steps of simulation)
     natrual_days = conversion_end_date - date_pd
     natrual_days = natrual_days.days
-    n = int(natrual_days / 365 * 252)
+    n = int(natrual_days / DAYS_PER_YEAR * TRADING_DAYS_PER_YEAR)
 
-    # get the start date of conversion
     conversion_start_days = conversion_start_date - date_pd
     conversion_start_days = conversion_start_days.days
-    conversion_start = int(conversion_start_days / 365 * 252)
-    # print(conversion_start_date)
+    conversion_start = int(conversion_start_days / DAYS_PER_YEAR * TRADING_DAYS_PER_YEAR)
 
-    # get the start date of put
-    # put_start_days = put_start_date - date_pd
-    # put_start_days = put_start_days.days
-    # put_start = int(put_start_days/365*252)
-    put_start = conversion_start + 30
+    put_start = conversion_start + PUT_START_OFFSET_DAYS
 
-    # simulate the stock prices
     v = spot_vol
-    r = risk_free  # r = rf
+    r = risk_free
     S = spot_price
-    AT = 1 / 252
-    pv = 0
-    # print(conversion_start)
+    AT = 1 / TIME_STEP_DENOMINATOR
 
-    # Generate stock paths
-    # stockvalue = np.zeros((simulations, n))
-    # stockvalue[:, 0] = S
-    # for i in range(simulations):
-    #     for j in range(1, n):
-    #         stockvalue[i, j] = stockvalue[i, j - 1] * \
-    #                            math.exp((r - 0.5 * v ** 2) * AT + v *
-    #                                     math.sqrt(AT) * gauss(0, 1.0))
     stockvalue = S * np.exp(np.cumsum((r - 0.5 * v ** 2) * AT +
                             v * math.sqrt(AT) *
                             np.random.standard_normal((n, simulations)), axis=0))
     stockvalue[0] = S
     stockvalue = stockvalue.T
 
-    conversion_start = conversion_start + 30 if conversion_start > 0 else 30
+    conversion_start = conversion_start + CONVERSION_START_OFFSET_DAYS if conversion_start > 0 else CONVERSION_START_OFFSET_DAYS
 
-    # ! calculate the payoff of each path based on the condition of provisions (call, put and reset provisions)
     payoff = np.zeros((simulations, n))
     for i in range(simulations):
         strike = strike_price
         convertion_ratio = 100 / strike
         for j in range(conversion_start, n):
-            select = stockvalue[i, j - redemption_time_period:j]
-            redemption_check = [x for x in select if x > strike * redemption_percent]
+            select = stockvalue[i, j - REDEMPTION_TIME_PERIOD:j]
+            redemption_check = [x for x in select if x > strike * REDEMPTION_PERCENT]
 
-            if len(redemption_check) >= redemption_count_period:
-                payoff[i, j] = np.mean(redemption_check) * convertion_ratio # * Call Provision
-                payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / 252)
+            if len(redemption_check) >= REDEMPTION_COUNT_PERIOD:
+                payoff[i, j] = np.mean(redemption_check) * convertion_ratio
+                payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
                 break
 
             elif j > put_start:
-                put_check = [x for x in select if x < strike * put_percent]
-                if len(put_check) == 30:
-                    prob = random.uniform(0, 1) # * Probability of Reset Provision
-                    if prob >= 0.6:
-                        payoff[i, j] = put_price # * Put Provision
-                        payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / 252)
+                put_check = [x for x in select if x < strike * PUT_PERCENT]
+                if len(put_check) == PUT_CHECK_PERIOD:
+                    prob = random.uniform(0, 1)
+                    if prob >= RESET_PROVISION_PROBABILITY_THRESHOLD:
+                        payoff[i, j] = PUT_PRICE
+                        payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
                         break
                     else:
-                        strike = min(strike, np.mean(stockvalue[i, j - 20: j]) * 1.1)
+                        strike = min(strike, np.mean(stockvalue[i, j - RESET_PROVISION_WINDOW: j]) * RESET_PROVISION_MULTIPLIER)
                         convertion_ratio = 100 / strike
 
-    # if neither redemption clause nor put clause is triggered, we compare the conversion value of the last date with the redemption price
     payoff = payoff.T
     payoff[-1, payoff[-1, :] == 0] = np.clip(stockvalue.T[-1, payoff[-1, :] == 0] * convertion_ratio + max(time_remain_year, 1) * coupon, a_min = redemption_price, a_max = np.inf)
 
-    # discount the payoffs and calculate the model price
-    pv = np.mean(payoff.T[:, n - 1]) * np.exp(r * -n / 252)
+    pv = np.mean(payoff.T[:, n - 1]) * np.exp(r * -n / TRADING_DAYS_PER_YEAR)
 
     return pv, real_price
 
