@@ -210,16 +210,20 @@ def get_monte_carlo_price(all_info, bond_name, date, simulations,
         convertion_ratio = 100 / strike
         for j in range(conversion_start, n):
             select = stockvalue[i, j - REDEMPTION_TIME_PERIOD:j]
-            redemption_check = [x for x in select if x > strike * REDEMPTION_PERCENT]
+            redemption_threshold = strike * REDEMPTION_PERCENT
+            redemption_mask = select > redemption_threshold
+            redemption_count = np.count_nonzero(redemption_mask)
 
-            if len(redemption_check) >= REDEMPTION_COUNT_PERIOD:
-                payoff[i, j] = np.mean(redemption_check) * convertion_ratio
+            if redemption_count >= REDEMPTION_COUNT_PERIOD:
+                redemption_values = select[redemption_mask]
+                payoff[i, j] = np.mean(redemption_values) * convertion_ratio
                 payoff[i, n - 1] = payoff[i, j] * np.exp(r * (n - 1 - j) / TRADING_DAYS_PER_YEAR)
                 break
 
             elif j > put_start:
-                put_check = [x for x in select if x < strike * PUT_PERCENT]
-                if len(put_check) == PUT_CHECK_PERIOD:
+                put_threshold = strike * PUT_PERCENT
+                put_count = np.count_nonzero(select < put_threshold)
+                if put_count == PUT_CHECK_PERIOD:
                     prob = random.uniform(0, 1)
                     if prob >= RESET_PROVISION_PROBABILITY_THRESHOLD:
                         payoff[i, j] = PUT_PRICE
@@ -309,7 +313,9 @@ if __name__ == '__main__':
     mc_times = 1000
     bond_name = '联诚转债'
     
-    result1, result2 = get_monte_carlo_price(all, bond_name, date, mc_times)
+    real_price, yield_curve_row, stock_price_df, conversion_price_df = load_bond_data(bond_name, date, all)
+    result1, result2 = get_monte_carlo_price(all, bond_name, date, mc_times, real_price, yield_curve_row, stock_price_df, conversion_price_df)
+    print(f"Monte Carlo Results: Model Price = {result1:.4f}, Real Price = {result2:.4f}")
     # import pdb;pdb.set_trace()
     # result = get_table('联诚转债')
     # print(result)
