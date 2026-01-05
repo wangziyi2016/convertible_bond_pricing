@@ -18,6 +18,9 @@ __global__ void compute_payoff_with_path_generation_kernel(
     double S,
     double AT,
     unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
     double* payoff,      // [simulations * n]
     double* stockvalue   // [simulations * n]
 ) {
@@ -98,6 +101,12 @@ __global__ void compute_payoff_with_path_generation_kernel(
             }
         }
     }
+    
+    // If no early exercise, compute final payoff
+    double final_stock_price = stockvalue[tid * n + (n - 1)];
+    double value = final_stock_price * conversion_ratio + max(time_remain_year, 1.0) * coupon;
+    double final_payoff = min(max(value, redemption_price), INFINITY);
+    payoff[tid * n + (n - 1)] = final_payoff;
 }
 
 
@@ -112,6 +121,9 @@ __global__ void compute_payoff_with_rolling_window_kernel(
     double S,
     double AT,
     unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
     double* payoff,        // [simulations * n]
     double* stockvalue     // [simulations * n]
 ) {
@@ -225,6 +237,13 @@ __global__ void compute_payoff_with_rolling_window_kernel(
             }
         }
     }
+    
+    // If no early exercise, compute final payoff
+    double final_stock_price = stockvalue[tid * n + (n - 1)];
+    double value = final_stock_price * conversion_ratio + max(time_remain_year, 1.0) * coupon;
+    double final_payoff = min(max(value, redemption_price), INFINITY);
+    payoff[tid * n + (n - 1)] = final_payoff;
+}
 }
 
 
@@ -237,7 +256,10 @@ __global__ void compute_payoff_with_precomputed_paths_kernel(
     int conversion_start,
     int put_start,
     double r,
-    unsigned long long seed
+    unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year
 ) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= simulations) return;
@@ -280,7 +302,7 @@ __global__ void compute_payoff_with_precomputed_paths_kernel(
             payoff[i * n + j] = payoff_j;
             payoff[i * n + (n - 1)] =
                 payoff_j * exp(r * (double)(n - 1 - j) / TRADING_DAYS_PER_YEAR);
-            break;
+            return;
         }
 
         // ---- Put option check ----
@@ -311,7 +333,7 @@ __global__ void compute_payoff_with_precomputed_paths_kernel(
                     payoff[i * n + j] = payoff_j;
                     payoff[i * n + (n - 1)] =
                         payoff_j * exp(r * (double)(n - 1 - j) / TRADING_DAYS_PER_YEAR);
-                    break;
+                    return;
                 } else {
                     // ---- Reset provision ----
                     // Python: stockvalue[i, j - RESET_PROVISION_WINDOW: j]
@@ -335,6 +357,12 @@ __global__ void compute_payoff_with_precomputed_paths_kernel(
             }
         }
     }
+    
+    // If no early exercise, compute final payoff
+    double final_stock_price = stockvalue_ptr[n - 1];
+    double value = final_stock_price * conversion_ratio + max(time_remain_year, 1.0) * coupon;
+    double final_payoff = min(max(value, redemption_price), INFINITY);
+    payoff[i * n + (n - 1)] = final_payoff;
 }
 
 
@@ -351,6 +379,9 @@ void launch_calculate_payoff_kernel(
     double S,
     double AT,
     unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
     PayoffKernelType kernel_type
 ) {
     int threads = 256;
@@ -368,7 +399,10 @@ void launch_calculate_payoff_kernel(
                 strike_price,
                 conversion_start,
                 put_start,
-                r, seed
+                r, seed,
+                coupon,
+                redemption_price,
+                time_remain_year
             )
         );
     }
@@ -386,6 +420,9 @@ void launch_calculate_payoff_kernel(
                 S,
                 AT,
                 seed,
+                coupon,
+                redemption_price,
+                time_remain_year,
                 d_payoff,   
                 d_stockvalue
             )
@@ -405,6 +442,31 @@ void launch_calculate_payoff_kernel(
                 S,  
                 AT,
                 seed,
+                coupon,
+                redemption_price,
+                time_remain_year,
+                d_payoff,
+                d_stockvalue
+            )
+        );
+    }
+    else if (kernel_type == PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D) {
+        // Compute payoff with rolling window optimization, only save final payoff (1D)
+        checkKernel(
+            compute_payoff_with_rolling_window_1d_kernel<<<blocks, threads>>>(
+                simulations,
+                n,
+                strike_price,
+                conversion_start,
+                put_start,
+                r,
+                v,
+                S,  
+                AT,
+                seed,
+                coupon,
+                redemption_price,
+                time_remain_year,
                 d_payoff,
                 d_stockvalue
             )
@@ -426,6 +488,9 @@ void profiling_calculate_payoff_kernel(
     double S,
     double AT,
     unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
     int num_runs,
     int warmup_runs,
     PayoffKernelType kernel_type
@@ -435,7 +500,7 @@ void profiling_calculate_payoff_kernel(
         // Multiple runs with timing
         // Warmup runs
         for (int i = 0; i < warmup_runs; ++i) {
-            launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, kernel_type);
+            launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, coupon, redemption_price, time_remain_year, kernel_type);
         }
 
         cudaEvent_t start, stop;
@@ -444,7 +509,7 @@ void profiling_calculate_payoff_kernel(
 
         checkRuntime(cudaEventRecord(start));
         for (int i = 0; i < num_runs; ++i) {
-            launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, kernel_type);
+            launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, coupon, redemption_price, time_remain_year, kernel_type);
         }
         checkRuntime(cudaEventRecord(stop));
         checkRuntime(cudaEventSynchronize(stop));
@@ -465,7 +530,7 @@ void profiling_calculate_payoff_kernel(
         checkRuntime(cudaEventDestroy(stop));
     } else {
         // Single run without timing (num_runs == 1)
-        launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, kernel_type);
+        launch_calculate_payoff_kernel(simulations, n, d_stockvalue, d_payoff, strike_price, conversion_start, put_start, r, v, S, AT, seed, coupon, redemption_price, time_remain_year, kernel_type);
     }
 }
 
