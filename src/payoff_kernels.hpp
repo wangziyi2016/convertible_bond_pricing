@@ -21,7 +21,10 @@
 enum PayoffKernelType {
     PAYOFF_KERNEL_WITH_PRECOMPUTED_PATHS = 0,  // Compute payoff from pre-computed stock paths
     PAYOFF_KERNEL_WITH_PATH_GENERATION = 1,    // Generate paths and compute payoff in one kernel
-    PAYOFF_KERNEL_WITH_ROLLING_WINDOW = 2      // Compute payoff with rolling window optimization
+    PAYOFF_KERNEL_WITH_ROLLING_WINDOW = 2,     // Compute payoff with rolling window optimization
+    PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D = 3,  // Compute payoff with rolling window, only save final payoff (1D)
+    PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D_FLOAT = 4,  // Compute payoff with rolling window using float precision, only save final payoff (1D)
+    PAYOFF_KERNEL_WITH_PATH_GENERATION_FLOAT = 5  // Generate paths and compute payoff in one kernel using float precision
 };
 
 /**
@@ -54,7 +57,13 @@ void launch_calculate_payoff_kernel(
     double S,
     double AT,
     unsigned long long seed,
-    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_PRECOMPUTED_PATHS
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
+    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_PRECOMPUTED_PATHS,
+    float* d_payoff_float = nullptr,
+    float* d_stockvalue_float = nullptr,
+    void* d_rngState = nullptr
 );
 
 /**
@@ -89,9 +98,15 @@ void profiling_calculate_payoff_kernel(
     double S,
     double AT,
     unsigned long long seed,
+    double coupon,
+    double redemption_price,
+    double time_remain_year,
     int num_runs = 1,
     int warmup_runs = 1,
-    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_PRECOMPUTED_PATHS
+    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_PRECOMPUTED_PATHS,
+    float* d_payoff_float = nullptr,
+    float* d_stockvalue_float = nullptr,
+    void* d_rngState = nullptr
 );
 
 #endif  // __PAYOFF_KERNELS_HPP__

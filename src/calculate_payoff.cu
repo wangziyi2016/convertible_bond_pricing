@@ -13,6 +13,7 @@
 #include "tensor.hpp"
 #include "check.hpp"
 #include "payoff_kernels.hpp"
+#include <curand_kernel.h>
 
 #define TENSOR_MAGIC_NUMBER 0x33ff1101
 
@@ -38,7 +39,7 @@ int main(int argc, char* argv[]) {
     double S = 14.9;  // Spot price
     double AT = 0.003968253968253968;  // Time step (1 / TIME_STEP_DENOMINATOR)
     unsigned long long seed = 42ULL;
-    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_ROLLING_WINDOW;
+    PayoffKernelType kernel_type = PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D;
     
     // Parse command line arguments
     for (int i = 1; i < argc; i++) {
@@ -48,10 +49,10 @@ int main(int argc, char* argv[]) {
             num_runs = std::atoi(argv[++i]);
         } else if (strcmp(argv[i], "--kernel-type") == 0 && i + 1 < argc) {
             int kernel_type_int = std::atoi(argv[++i]);
-            if (kernel_type_int >= 0 && kernel_type_int <= 2) {
+            if (kernel_type_int >= 0 && kernel_type_int <= 5) {
                 kernel_type = static_cast<PayoffKernelType>(kernel_type_int);
             } else {
-                std::cerr << "Error: kernel-type must be 0, 1, or 2" << std::endl;
+                std::cerr << "Error: kernel-type must be 0, 1, 2, 3, 4, or 5" << std::endl;
                 return 1;
             }
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -59,7 +60,7 @@ int main(int argc, char* argv[]) {
                       << "Options:\n"
                       << "  --simulations N             Number of simulation paths (default: 100000)\n"
                       << "  --num-runs N                Number of timed runs (default: 1)\n"
-                      << "  --kernel-type N             Kernel type: 0=with_precomputed_paths, 1=with_path_generation, 2=with_rolling_window (default: 2)\n"
+                      << "  --kernel-type N             Kernel type: 0=with_precomputed_paths, 1=with_path_generation, 2=with_rolling_window, 3=with_rolling_window_1d, 4=with_rolling_window_1d_float, 5=with_path_generation_float (default: 3)\n"
                       << "  --help, -h                  Show this help message\n";
             return 0;
         } else {
@@ -94,19 +95,52 @@ int main(int argc, char* argv[]) {
     std::cout << "Kernel type: " << kernel_type << std::endl;
     
     // d_stockvalue is already on GPU (either from generation or loaded branch)
-    // Allocate GPU memory for payoff
+    // Allocate GPU memory for payoff (2D for kernels 0,1,2,5; 1D for kernels 3,4)
     double* d_payoff;
-    size_t payoff_size = simulations_final * n_final * sizeof(double);
+    bool is_1d_payoff = (kernel_type == PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D || 
+                         kernel_type == PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D_FLOAT);
+    size_t payoff_size;
+    if (is_1d_payoff) {
+        payoff_size = simulations_final * sizeof(double);  // 1D: only final payoffs
+    } else {
+        payoff_size = simulations_final * n_final * sizeof(double);  // 2D: all payoffs
+    }
     checkRuntime(cudaMalloc(&d_payoff, payoff_size));
+    
+    // Allocate float arrays for float-precision kernels
+    float* d_payoff_float = nullptr;
+    float* d_stockvalue_float = nullptr;
+    void* d_rngState = nullptr;
+    
+    if (kernel_type == PAYOFF_KERNEL_WITH_PATH_GENERATION_FLOAT) {
+        // Allocate 2D float arrays for kernel type 5
+        size_t payoff_float_size = simulations_final * n_final * sizeof(float);
+        size_t stockvalue_float_size = simulations_final * n_final * sizeof(float);
+        checkRuntime(cudaMalloc(&d_payoff_float, payoff_float_size));
+        checkRuntime(cudaMalloc(&d_stockvalue_float, stockvalue_float_size));
+    } else if (kernel_type == PAYOFF_KERNEL_WITH_ROLLING_WINDOW_1D_FLOAT) {
+        // Allocate 1D float payoff and RNG state for kernel type 4
+        size_t payoff_float_size = simulations_final * sizeof(float);
+        size_t rngState_size = simulations_final * sizeof(curandStatePhilox4_32_10_t);
+        checkRuntime(cudaMalloc(&d_payoff_float, payoff_float_size));
+        checkRuntime(cudaMalloc(&d_rngState, rngState_size));
+    }
     
     // Initialize payoff to zero
     checkRuntime(cudaMemset(d_payoff, 0, payoff_size));
     profiling_calculate_payoff_kernel(simulations_final, n_final, d_stockvalue, d_payoff, 
                            strike_price, conversion_start, put_start, r, v, S, AT,
-                           seed, num_runs, warmup_runs, kernel_type);
-                           //0: basic, 1: merged
-    // Copy results back
-    std::vector<double> payoff_host(simulations_final * n_final);
+                           seed, coupon, redemption_price, time_remain_year,
+                           num_runs, warmup_runs, kernel_type,
+                           d_payoff_float, d_stockvalue_float, d_rngState);
+                           //0: basic, 1: merged, 2: rolling_window, 3: rolling_window_1d, 4: rolling_window_1d_float, 5: merged_float
+    // Copy results back (1D or 2D depending on kernel type)
+    std::vector<double> payoff_host;
+    if (is_1d_payoff) {
+        payoff_host.resize(simulations_final);
+    } else {
+        payoff_host.resize(simulations_final * n_final);
+    }
     checkRuntime(cudaMemcpy(payoff_host.data(), d_payoff, payoff_size, cudaMemcpyDeviceToHost));
     
     // Copy stock values back from GPU for final calculation
@@ -116,33 +150,39 @@ int main(int argc, char* argv[]) {
     
     // Print results summary
     std::cout << "\n=== Results Summary ===" << std::endl;
-    double conversion_ratio = 100 / strike_price;
 
-    // Count non-zero payoffs
-    int non_zero_count = 0;
+    // Compute average payoff (kernels now compute final payoff directly)
     double total_payoff = 0.0;
     for (int i = 0; i < simulations_final; i++) {
-        double final_payoff = payoff_host[i * n_final + (n_final - 1)];
-        if (final_payoff > 0.0) {
-            non_zero_count++;
-            total_payoff += final_payoff;
-        }else{
-            double value = stockvalue_host[i * n_final + (n_final - 1)] * conversion_ratio + std::max(time_remain_year, 1.0) * coupon;
-            final_payoff = std::min(std::max(value, redemption_price), std::numeric_limits<double>::infinity());
-            total_payoff += final_payoff;
+        double final_payoff;
+        if (is_1d_payoff) {
+            // 1D payoff array: payoff_host[i] contains final payoff
+            final_payoff = payoff_host[i];
+        } else {
+            // 2D payoff array: payoff_host[i * n_final + (n_final - 1)] contains final payoff
+            final_payoff = payoff_host[i * n_final + (n_final - 1)];
         }
+        total_payoff += final_payoff;
     }
     
     double mean_payoff = total_payoff / simulations_final;
-    double discounted_pv = mean_payoff * exp(r * -n_final / TRADING_DAYS_PER_YEAR);
+    double discounted_pv = mean_payoff * exp(-r * n_final / TRADING_DAYS_PER_YEAR);
     
-    std::cout << "Simulations with early exercise: " << non_zero_count << " / " << simulations_final << std::endl;
     std::cout << "Mean final payoff: " << std::fixed << std::setprecision(6) << mean_payoff << std::endl;
     std::cout << "Present value (discounted): " << std::fixed << std::setprecision(6) << discounted_pv << std::endl;
     
     // Cleanup
     checkRuntime(cudaFree(d_stockvalue));
     checkRuntime(cudaFree(d_payoff));
+    if (d_payoff_float != nullptr) {
+        checkRuntime(cudaFree(d_payoff_float));
+    }
+    if (d_stockvalue_float != nullptr) {
+        checkRuntime(cudaFree(d_stockvalue_float));
+    }
+    if (d_rngState != nullptr) {
+        checkRuntime(cudaFree(d_rngState));
+    }
     
     std::cout << "\nCalculation completed successfully!" << std::endl;
     
